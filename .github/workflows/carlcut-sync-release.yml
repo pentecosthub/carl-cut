@@ -1,0 +1,216 @@
+name: Carl Cut — Sync Upstream & Cloud Release
+
+# Keeps pentecosthub/carl-cut synced with upstream jub0t/Concat, re-applies the
+# Carl Cut name, custom icon, and in-app updater config, builds installers in
+# the cloud (Windows, macOS, Linux, Android), and publishes a GitHub Release
+# with manifest.json so Carl Cut's built-in "Check for updates" upgrades
+# automatically.
+on:
+  schedule:
+    # Check upstream jub0t/Concat daily at 08:00 UTC.
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "Sync source: latest upstream release tag, or upstream main branch"
+        type: choice
+        default: main
+        options:
+          - latest-release
+          - main
+      force_build:
+        description: "Build & publish release even if this version tag already exists"
+        type: boolean
+        default: false
+      include_android:
+        description: "Also build the Android APK"
+        type: boolean
+        default: true
+
+concurrency:
+  group: carlcut-sync-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    name: Sync upstream & apply Carl Cut rebrand
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    outputs:
+      needs_build: ${{ steps.sync.outputs.needs_build }}
+      tag: ${{ steps.sync.outputs.tag }}
+      version: ${{ steps.sync.outputs.version }}
+      upstream_ref: ${{ steps.sync.outputs.upstream_ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Install Pillow for icon generation
+        run: python3 -m pip install --quiet pillow
+
+      - name: Sync jub0t/Concat and re-apply Carl Cut branding
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ inputs.source || 'latest-release' }}
+          FORCE_BUILD: ${{ inputs.force_build || false }}
+        run: |
+          set -euo pipefail
+
+          git config user.name "Carl Cut Bot"
+          git config user.email "actions@users.noreply.github.com"
+
+          git remote remove upstream 2>/dev/null || true
+          git remote add upstream https://github.com/jub0t/concat.git
+          git fetch upstream --tags
+
+          if [ "$SOURCE" = "latest-release" ]; then
+            UPSTREAM_TAG=$(gh api repos/jub0t/concat/releases/latest --jq '.tag_name // empty' || true)
+            if [ -z "$UPSTREAM_TAG" ]; then
+              UPSTREAM_REF="upstream/main"
+            else
+              UPSTREAM_REF="refs/tags/$UPSTREAM_TAG"
+            fi
+          else
+            UPSTREAM_REF="upstream/main"
+          fi
+          echo "Target upstream ref: $UPSTREAM_REF"
+
+          # Read upstream's Cargo.toml version so our release tag always matches
+          # src/Cargo.toml (required by build-app.yml and updates.rs).
+          UPSTREAM_VERSION=$(git show "$UPSTREAM_REF:src/Cargo.toml" | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)
+          if [ -z "$UPSTREAM_VERSION" ]; then
+            echo "::error::Could not determine version from $UPSTREAM_REF:src/Cargo.toml"
+            exit 1
+          fi
+          TARGET_TAG="v${UPSTREAM_VERSION}"
+          echo "Target Carl Cut release tag: $TARGET_TAG (version $UPSTREAM_VERSION)"
+
+          # Skip build if this release is already published (unless force_build=true).
+          if [ "$FORCE_BUILD" != "true" ] && gh release view "$TARGET_TAG" >/dev/null 2>&1; then
+            echo "Release $TARGET_TAG already exists on ${{ github.repository }}; nothing to do."
+            echo "needs_build=false" >> "$GITHUB_OUTPUT"
+            echo "tag=$TARGET_TAG" >> "$GITHUB_OUTPUT"
+            echo "version=$UPSTREAM_VERSION" >> "$GITHUB_OUTPUT"
+            echo "upstream_ref=$UPSTREAM_REF" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Preserve Carl Cut overlay files & existing .github/workflows (GITHUB_TOKEN
+          # cannot push changes to .github/workflows/*).
+          PRESERVE_DIR=$(mktemp -d)
+          cp -a branding "$PRESERVE_DIR/branding"
+          cp -a scripts/rebrand-carlcut.py "$PRESERVE_DIR/rebrand-carlcut.py"
+          cp -a .github/workflows "$PRESERVE_DIR/workflows"
+          [ -f HANDOFF.md ] && cp -a HANDOFF.md "$PRESERVE_DIR/HANDOFF.md"
+
+          # Overlay the clean upstream tree onto the working copy, then restore
+          # our Carl Cut overlay and re-run the idempotent rebrand script.
+          git rm -rf --quiet .
+          git checkout "$UPSTREAM_REF" -- .
+          rm -rf .github/workflows
+          cp -a "$PRESERVE_DIR/workflows" .github/workflows
+          rm -rf branding
+          cp -a "$PRESERVE_DIR/branding" branding
+          cp -a "$PRESERVE_DIR/rebrand-carlcut.py" scripts/rebrand-carlcut.py
+          [ -f "$PRESERVE_DIR/HANDOFF.md" ] && cp -a "$PRESERVE_DIR/HANDOFF.md" HANDOFF.md
+
+          python3 scripts/rebrand-carlcut.py --repo "${{ github.repository }}" --skip-workflows
+
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(sync): sync upstream $UPSTREAM_REF ($TARGET_TAG) and apply Carl Cut branding"
+            git push origin HEAD:main
+          fi
+
+          # Create or move the release tag to this synced Carl Cut commit.
+          git tag -f "$TARGET_TAG" HEAD
+          git push -f origin "refs/tags/$TARGET_TAG"
+
+          echo "needs_build=true" >> "$GITHUB_OUTPUT"
+          echo "tag=$TARGET_TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$UPSTREAM_VERSION" >> "$GITHUB_OUTPUT"
+          echo "upstream_ref=$UPSTREAM_REF" >> "$GITHUB_OUTPUT"
+
+  build_desktop:
+    name: Build Desktop (Windows / macOS / Linux)
+    needs: sync
+    if: needs.sync.outputs.needs_build == 'true'
+    uses: ./.github/workflows/build-app.yml
+    with:
+      ref: ${{ needs.sync.outputs.tag }}
+    secrets: inherit
+
+  build_android:
+    name: Build Android APK
+    needs: sync
+    if: needs.sync.outputs.needs_build == 'true' && (inputs.include_android != false)
+    uses: ./.github/workflows/mobile.yml
+    with:
+      ref: ${{ needs.sync.outputs.tag }}
+      sign: true
+    secrets: inherit
+
+  publish:
+    name: Publish Carl Cut Release
+    needs: [sync, build_desktop, build_android]
+    if: >-
+      always() &&
+      needs.sync.outputs.needs_build == 'true' &&
+      (needs.build_desktop.result == 'success' || needs.build_android.result == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: bundles
+          pattern: Concat-*
+          merge-multiple: true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.sync.outputs.tag }}
+          path: source
+
+      - name: Generate Carl Cut update manifest.json & SHA256SUMS
+        env:
+          VERSION: ${{ needs.sync.outputs.version }}
+          TAG: ${{ needs.sync.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 source/scripts/models.py release-manifest \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --bundles bundles \
+            --out bundles/manifest.json
+          cat bundles/manifest.json
+          cd bundles
+          ls -lh
+          sha256sum -- * > SHA256SUMS
+
+      - name: Publish Carl Cut GitHub Release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          tag_name: ${{ needs.sync.outputs.tag }}
+          name: Carl Cut ${{ needs.sync.outputs.tag }}
+          draft: false
+          prerelease: false
+          body: |
+            Automated **Carl Cut** build synced from upstream [jub0t/Concat](https://github.com/jub0t/concat) (`${{ needs.sync.outputs.upstream_ref }}`).
+
+            ### Installing & Updating
+            - **Windows:** Run `Concat-${{ needs.sync.outputs.version }}-windows-x86_64-setup.exe` (installs as **Carl Cut** with your custom icon).
+            - **macOS:** Open the `.dmg` for Apple Silicon (`arm64`) or Intel (`x86_64`).
+            - **Linux:** Use `.AppImage`, `.deb`, or `.rpm`.
+            - **Android:** Install `Concat-${{ needs.sync.outputs.version }}-android-arm64.apk`.
+            - **In-app updates:** Open **Settings → Version → Check for updates** inside Carl Cut to upgrade automatically whenever new upstream releases ship.
+          fail_on_unmatched_files: true
+          files: bundles/*

@@ -37,6 +37,7 @@ CRATES = ROOT / "src" / "crates"
 # The repository the mirror lives on, and the engine constant that must
 # agree with this file about which release holds it.
 REPO = "jub0t/Concat"
+BINARY_REPO = "pentecosthub/carl-cut"
 HOST_MODELS = CRATES / "concat-host" / "src" / "models.rs"
 
 # Where each family's table lives in the engine, for --check.
@@ -113,6 +114,10 @@ def hf_mirror(url: str) -> str | None:
 
 def asset_url(release: str, file: str) -> str:
     return f"https://github.com/{REPO}/releases/download/{release}/{file}"
+
+
+def binary_asset_url(release: str, file: str) -> str:
+    return f"https://github.com/{BINARY_REPO}/releases/download/{release}/{file}"
 
 
 def engine_id(model: dict) -> str:
@@ -336,7 +341,7 @@ def release_manifest(version: str, tag: str, bundles: pathlib.Path | None) -> di
         file = stem.format(v=version)
         entry = {
             "file": file,
-            "url": asset_url(tag, file),
+            "url": binary_asset_url(tag, file),
         }
         if bundles is not None:
             path = bundles / file
@@ -376,7 +381,7 @@ def release_manifest(version: str, tag: str, bundles: pathlib.Path | None) -> di
     return {
         # 2: a target holds one row per kind of file, not one file.
         "schema": 2,
-        "product": "Concat",
+        "product": "Carl Cut",
         "version": version,
         "tag": tag,
         "models_release": release,
