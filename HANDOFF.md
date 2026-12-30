@@ -2,113 +2,95 @@
 
 ## 1. Project Overview & Current Status
 
-**Goal:** Personally branded fork of [jub0t/Concat](https://github.com/jub0t/concat) named **Carl Cut** (two words), using your custom folded crimson-ribbon icon on matte obsidian black, with **automatic cloud builds and in-app updates** whenever upstream `jub0t/Concat` ships new updates.
+**Carl Cut** is a personally rebranded **Android** fork of [jub0t/Concat](https://github.com/jub0t/concat) (the free, open-source, offline-first CapCut alternative, licensed under AGPL-3.0-or-later).
 
-### Current Status (Completed!)
-- **GitHub Repository live:** [pentecosthub/carl-cut](https://github.com/pentecosthub/carl-cut) (public fork of `jub0t/concat` — free GitHub Actions cloud builds + unauthenticated in-app auto-updates).
-- **Custom Icon applied everywhere:** Your chosen folded crimson-ribbon icon (`branding/carlcut/`) has been converted and applied to:
-  - Desktop rounded PNGs (`assets/concat_logo_512.png`, `assets/icons/concat_logo_{16..512}.png`)
-  - Multi-resolution Windows icon (`assets/icons/concat.ico`: 16, 24, 32, 48, 64, 128, 256 px)
-  - Windows Store tiles (`assets/windows/store/*.png`)
-  - Android launcher mipmaps (`android-native/app/src/main/res/mipmap-*/ic_launcher.png`)
-- **Renamed to `Carl Cut` (two words) everywhere user-facing:**
-  - Desktop window title (`src/crates/concat/ui/app.slint`), Start screen (`Welcome to Carl Cut`), Settings/About/Update prompts (`src/crates/concat/locales/en.json`), Windows `.exe` Properties (`src/crates/concat/build.rs`), Windows Inno Setup & WiX installers (`assets/windows/concat.iss`, `concat.wxs`), macOS `.app` (`CFBundleName` / `CFBundleDisplayName`), and Linux `.desktop`.
-  - Android app label (`AndroidManifest.xml`), top Projects screen header (`ProjectsScreen.kt`: `Text("Carl Cut", ...)`), About details (`SettingsScreen.kt`), and unique `applicationId = "app.carlcut.editor"` (so Carl Cut installs independently of Concat).
-- **In-App Auto-Updater wired to your fork:**
-  - `src/crates/concat-host/src/updates.rs` now checks `pentecosthub/carl-cut` Releases (`manifest.json`).
-  - `scripts/models.py` points app installer URLs to `pentecosthub/carl-cut` while keeping multi-GB AI model downloads (`models-v1`) on upstream `jub0t/Concat`.
-- **Conflict-Free Rebrand + Automated Cloud Sync & Release:**
-  - `scripts/rebrand-carlcut.py` reapplies all icons, names, and updater settings idempotently after any upstream sync.
-  - `.github/workflows/carlcut-sync-release.yml` checks `jub0t/Concat` daily (or on manual click), merges upstream changes, re-runs `scripts/rebrand-carlcut.py`, builds Windows/macOS/Linux/Android installers in the cloud, and publishes a live GitHub Release with `manifest.json`.
+- **GitHub Repository (Source of Truth):** https://github.com/pentecosthub/carl-cut
+- **APK Releases (Direct Download & Obtainium):** https://github.com/pentecosthub/carl-cut/releases
+- **Cloud Build Workflows (GitHub Actions):** https://github.com/pentecosthub/carl-cut/actions
+- **Upstream Source:** https://github.com/jub0t/concat
+- **Obsidian Docs Location:** `G:\My Drive\Obsidian\Technology\13 Apps\Carl Cut` *(markdown docs only — all source code, icon assets, and APK releases live on GitHub)*
+
+### What Was Built & Verified
+- **App Name:** Renamed everywhere user-facing to **`Carl Cut`** (two words):
+  - Android launcher label (`android-native/app/src/main/AndroidManifest.xml`)
+  - Android top Projects screen header (`ProjectsScreen.kt`: `Text("Carl Cut", ...)`)
+  - Android Settings / About details (`SettingsScreen.kt`)
+  - Unique Android Package ID: `app.carlcut.editor` (installs cleanly alongside or independently of Concat)
+  - Desktop/localization strings also kept in sync via `scripts/rebrand-carlcut.py`
+- **App Icon:** Replaced with your chosen folded two-tone crimson-ribbon icon on matte obsidian black (`branding/carlcut/`), converted cleanly to all Android `mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/ic_launcher.png` sizes (plus desktop PNG/ICO assets).
+- **Verified on Android:** Built and passed GitHub Actions Android emulator smoke tests on both **Android API 30** and **Android API 35** (boot + real video export verified), and installed on your phone.
 
 ---
 
-## 2. Architecture & File Map
+## 2. How Automatic Updates Work
+
+### Upstream Sync & Cloud APK Build (Automatic)
+- Workflow: `.github/workflows/carlcut-sync-release.yml`
+- **Schedule:** Runs automatically every day at **08:00 UTC** (and can be triggered manually anytime from **GitHub → Actions → Carl Cut — Sync Upstream & Android Release → Run workflow**).
+- **What it does automatically:**
+  1. Checks `jub0t/Concat` for the latest release tag (or `main` when manually chosen).
+  2. Skips building if `pentecosthub/carl-cut` already has a published release for that version (zero wasted runs).
+  3. Pulls the fresh upstream code cleanly while preserving `branding/carlcut/`, `scripts/rebrand-carlcut.py`, `.github/workflows/`, and `HANDOFF.md`.
+  4. Runs `python3 scripts/rebrand-carlcut.py --repo pentecosthub/carl-cut --skip-workflows` to idempotently re-apply the **Carl Cut** name, package ID, and folded crimson icon.
+  5. Builds the `arm64` Android APK in the cloud via `.github/workflows/mobile.yml` (including API 30 & API 35 emulator smoke tests) and publishes **`CarlCut-<version>-android-arm64.apk`** + `SHA256SUMS` as a live GitHub Release.
+
+### Updating on Your Phone
+- **Recommended (Obtainium):** Add `https://github.com/pentecosthub/carl-cut` as an app source in **Obtainium** — it will detect every new `CarlCut-*-android-arm64.apk` release automatically.
+- **Manual:** Open https://github.com/pentecosthub/carl-cut/releases on your phone and tap the latest `CarlCut-*-android-arm64.apk`.
+- **Optional — In-place upgrades without uninstalling:** By default, each cloud build signs with a fresh ephemeral key (so Android asks you to uninstall before installing a newer version). To enable seamless in-place upgrades over existing installs, generate a keystore once and save two secrets in `pentecosthub/carl-cut` → **Settings → Secrets and variables → Actions**:
+  - `ANDROID_KEYSTORE` — base64-encoded `.jks` keystore file
+  - `ANDROID_KEYSTORE_PASSWORD` — keystore password
+  *(Optional: `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` if different from the default alias/keystore password.)*
+
+---
+
+## 3. Architecture & File Map (On GitHub)
 
 ### Tech Stack
-- **Desktop App:** Rust (edition `2024`, pinned toolchain `1.95.0` in `src/rust-toolchain.toml`) + **Slint** UI (`src/crates/concat/ui/`) + **FFmpeg 7+** + **wgpu/WGSL** shaders + local ONNX/AI models.
-- **Android App:** Kotlin + Jetpack Compose (`android-native/`) calling the shared Rust engine via UniFFI (`src/crates/concat-mobile`).
-- **Cloud Builds & Auto-Updates:** GitHub Actions (`.github/workflows/carlcut-sync-release.yml` calling `build-app.yml` and `mobile.yml`).
+- **Android UI:** Kotlin + Jetpack Compose (`android-native/`)
+- **Video/AI Engine:** Shared Rust engine (pinned Rust `1.95.0`, FFmpeg, WGSL GPU renderer, local ONNX/Whisper/Kokoro AI models) bridged to Kotlin via UniFFI (`src/crates/concat-mobile`)
+- **AI Models:** Downloaded on demand inside the app directly from upstream `jub0t/Concat`'s `models-v1` mirror & Hugging Face (no large model files stored in your fork)
 
-### Key Carl Cut Files
+### Key Carl Cut Files in `pentecosthub/carl-cut`
 ```text
-.
-├── HANDOFF.md                                  # This handoff document
+pentecosthub/carl-cut/
+├── HANDOFF.md                                  # Technical handoff (mirrored in Obsidian)
 ├── branding/carlcut/
 │   ├── icon_source_1024.png                    # Full-bleed 1024x1024 master icon
-│   ├── icon_rounded_512.png                    # 512x512 rounded-corner desktop/Android icon
+│   ├── icon_rounded_512.png                    # 512x512 rounded-corner icon
 │   └── carlcut.ico                             # Multi-resolution Windows .ico
 ├── scripts/
-│   ├── rebrand-carlcut.py                      # Idempotent Carl Cut rebrand script
-│   ├── models.py                               # Generates manifest.json (Carl Cut binaries + upstream models)
-│   └── locales.py                              # Locale inventory validator
+│   └── rebrand-carlcut.py                      # Conflict-free idempotent rebrand script
 ├── .github/workflows/
-│   ├── carlcut-sync-release.yml                # Daily + manual upstream sync, cloud build & Release publisher
-│   ├── build-app.yml                           # Windows (.exe/.msi), macOS (.dmg), Linux (.AppImage/.deb/.rpm)
-│   └── mobile.yml                              # Android (.apk)
-├── src/crates/
-│   ├── concat/ui/app.slint                     # Window title ("Carl Cut") & embedded icon
-│   ├── concat/build.rs                         # Windows .exe icon & ProductName ("Carl Cut")
-│   ├── concat/locales/en.json                  # English UI copy ("Welcome to Carl Cut", etc.)
-│   └── concat-host/src/updates.rs              # In-app updater pointing at pentecosthub/carl-cut
-├── assets/windows/
-│   ├── concat.iss                              # Inno Setup installer (Carl Cut shortcuts & unique AppId)
-│   └── concat.wxs                              # WiX MSI installer (Carl Cut & unique UpgradeCode)
-└── android-native/app/
-    ├── build.gradle.kts                        # applicationId = "app.carlcut.editor"
-    └── src/main/
-        ├── AndroidManifest.xml                 # android:label="Carl Cut"
-        └── java/app/concat/editor/ui/projects/ProjectsScreen.kt  # Top "Carl Cut" header
+│   ├── carlcut-sync-release.yml                # Daily + manual upstream sync & Android APK release
+│   └── mobile.yml                              # Android Rust + Gradle APK build & emulator smoke tests
+├── android-native/app/
+│   ├── build.gradle.kts                        # applicationId = "app.carlcut.editor"
+│   └── src/main/
+│       ├── AndroidManifest.xml                 # android:label="Carl Cut"
+│       ├── res/mipmap-*/ic_launcher.png        # Carl Cut launcher icons
+│       └── java/app/concat/editor/ui/
+│           ├── projects/ProjectsScreen.kt      # Top "Carl Cut" header
+│           └── settings/SettingsScreen.kt      # About screen ("Carl Cut ...")
+└── scripts/ci/smoke-android.sh                 # Updated to test package=app.carlcut.editor
 ```
 
 ---
 
-## 3. Pending Tasks & Next Steps
+## 4. Local Development & Manual Commands (If Ever Needed)
 
-1. **Download your first cloud-built Carl Cut installer:**
-   - Visit [pentecosthub/carl-cut/actions](https://github.com/pentecosthub/carl-cut/actions) (or wait ~20–40 min for the initial cloud build to finish), then grab the installer from [pentecosthub/carl-cut/releases](https://github.com/pentecosthub/carl-cut/releases):
-     - **Windows:** `Concat-<version>-windows-x86_64-setup.exe` (installs as **Carl Cut** with your custom icon).
-     - **Android:** `Concat-<version>-android-arm64.apk`.
-     - **macOS:** `Concat-<version>-macos-arm64.dmg` (or `x86_64`).
-2. **Enable GitHub Actions on your fork (if GitHub paused workflows on fork creation):**
-   - Open `https://github.com/pentecosthub/carl-cut/actions` and click **"I understand my workflows, go ahead and enable them"** if prompted, then run **Carl Cut — Sync Upstream & Cloud Release** (with `force_build: true` if needed for the first release).
-3. **Future updates (zero effort):**
-   - Every day at `08:00 UTC`, GitHub Actions checks `jub0t/Concat` for new releases, automatically rebrands and rebuilds **Carl Cut**, and publishes a new Release.
-   - Inside **Carl Cut** on desktop, go to **Settings → Version → Check for updates** to upgrade in one click.
-   - On Android, either download the latest `.apk` from Releases or add `https://github.com/pentecosthub/carl-cut` to **Obtainium** for one-tap APK updates.
+Because GitHub Actions handles all Android APK builds in the cloud, you don't need to compile locally. If you ever want to clone and edit locally:
 
----
-
-## 4. Environment & Run Commands
-
-### Using Your Local Google Drive Export (`G:\My Drive\Projects\CarlCut`)
-Extract the self-contained archive in PowerShell:
 ```powershell
-Expand-Archive -Path "G:\My Drive\Projects\CarlCut\CarlCut-source.zip" -DestinationPath "G:\My Drive\Projects\CarlCut\repo" -Force
-```
-*(Tip: For Rust builds on Windows, set `$env:CARGO_TARGET_DIR = "C:\cargo-target\carlcut"` or clone `https://github.com/pentecosthub/carl-cut.git` into `C:\Dev\carl-cut` so multi-GB Rust `target\` artifacts stay off Google Drive sync.)*
+# Clone your fork locally (keep outside Google Drive so Rust/Gradle build artifacts don't sync)
+git clone https://github.com/pentecosthub/carl-cut.git C:\Dev\carl-cut
+cd C:\Dev\carl-cut
 
-### Re-applying Carl Cut Branding Locally (after manual upstream pull)
-```powershell
+# Re-apply Carl Cut branding after editing branding/carlcut/ or pulling upstream manually
 python3 scripts/rebrand-carlcut.py
 python3 scripts/locales.py --check
 python3 scripts/models.py --check
-```
 
-### Local Desktop Build Prerequisites (Windows)
-1. **Rust `1.95.0`** via [rustup](https://rustup.rs/) (`src/rust-toolchain.toml`).
-2. **Visual Studio Build Tools (C++ workload)** (provides MSVC linker + `rc.exe`).
-3. **CMake** on `PATH`.
-4. **FFmpeg 7+ shared build** from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases):
-   ```powershell
-   $env:FFMPEG_DIR = "C:\ffmpeg"
-   $env:PATH = "C:\ffmpeg\bin;$env:PATH"
-   ```
-
-### Build, Run & Test Locally
-```powershell
-cd src
-cargo run -p concat                    # Dev build & run
-cargo build --profile app -p concat    # Optimized release binary
-cargo test                             # Run test suite
+# Trigger a fresh cloud Android build manually from CLI (requires gh CLI)
+gh workflow run carlcut-sync-release.yml -R pentecosthub/carl-cut --ref main -f source=latest-release -f force_build=true
 ```

@@ -63,14 +63,15 @@ jobs:
 
           git remote remove upstream 2>/dev/null || true
           git remote add upstream https://github.com/jub0t/concat.git
-          git fetch upstream --tags
+          git fetch upstream --no-tags main
 
           if [ "$SOURCE" = "latest-release" ]; then
             UPSTREAM_TAG=$(gh api repos/jub0t/concat/releases/latest --jq '.tag_name // empty' || true)
             if [ -z "$UPSTREAM_TAG" ]; then
               UPSTREAM_REF="upstream/main"
             else
-              UPSTREAM_REF="refs/tags/$UPSTREAM_TAG"
+              git fetch upstream "refs/tags/${UPSTREAM_TAG}:refs/upstream-tags/${UPSTREAM_TAG}" --force
+              UPSTREAM_REF="refs/upstream-tags/${UPSTREAM_TAG}"
             fi
           else
             UPSTREAM_REF="upstream/main"
