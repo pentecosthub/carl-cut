@@ -63,26 +63,82 @@ def replace_regex(path: pathlib.Path, pattern: str, repl: str, *, flags: int = 0
     return False
 
 
+def _extract_ribbon(square_img: Image.Image) -> Image.Image:
+    """Key out the matte obsidian background cleanly so the crimson ribbon floats seamlessly."""
+    rgba = square_img.convert("RGBA")
+    w, h = rgba.size
+    px = rgba.load()
+    keyed = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    kpx = keyed.load()
+    xs: list[int] = []
+    ys: list[int] = []
+    for y in range(h):
+        for x in range(w):
+            r, g, b, _ = px[x, y]
+            chroma = r - max(g, b)
+            if chroma <= 4 and r <= 24:
+                kpx[x, y] = (0, 0, 0, 0)
+            elif chroma < 24 and r < 48:
+                alpha = int(min(255, max(0, (max(chroma - 4, r - 24) / 20.0) * 255)))
+                kpx[x, y] = (r, g, b, alpha)
+                if alpha > 80:
+                    xs.append(x)
+                    ys.append(y)
+            else:
+                kpx[x, y] = (r, g, b, 255)
+                xs.append(x)
+                ys.append(y)
+    return keyed.crop((min(xs), min(ys), max(xs) + 1, max(ys) + 1))
+
+
 def apply_icons() -> None:
-    rounded_src = BRAND_DIR / "icon_rounded_512.png"
+    from PIL import ImageDraw
+
     square_src = BRAND_DIR / "icon_source_1024.png"
-    ico_src = BRAND_DIR / "carlcut.ico"
+    if not square_src.exists():
+        raise FileNotFoundError(f"Missing brand asset: {square_src}")
 
-    for p in (rounded_src, square_src, ico_src):
-        if not p.exists():
-            raise FileNotFoundError(f"Missing brand asset: {p}")
+    square_raw = Image.open(square_src).convert("RGBA")
+    bg_hex = "#0C0C0C"
+    bg_rgba = (12, 12, 12, 255)
+    ribbon = _extract_ribbon(square_raw)
 
-    rounded = Image.open(rounded_src).convert("RGBA")
-    square = Image.open(square_src).convert("RGBA")
+    # Full-bleed square master (1024x1024) with ribbon scaled boldly to 84% width
+    full_square = Image.new("RGBA", (1024, 1024), bg_rgba)
+    sq_w = int(1024 * 0.84)
+    sq_h = int(ribbon.height * (sq_w / ribbon.width))
+    sq_ribbon = ribbon.resize((sq_w, sq_h), Image.Resampling.LANCZOS)
+    full_square.paste(sq_ribbon, ((1024 - sq_w) // 2, (1024 - sq_h) // 2), sq_ribbon)
+
+    # Rounded desktop master (512x512) with smooth anti-aliased corners
+    mask = Image.new("L", (1024, 1024), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([(0, 0), (1023, 1023)], radius=int(1024 * 0.225), fill=255)
+    rounded_1024 = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
+    rounded_1024.paste(full_square, (0, 0), mask)
+    rounded_512 = rounded_1024.resize((512, 512), Image.Resampling.LANCZOS)
+
+    # Android Adaptive Icon foreground (1080x1080 transparent canvas):
+    # Visible launcher viewport is the center 720x720 (66.7% of 1080), so 56% of 1080
+    # (~605px) fills 84% of the visible icon button while keeping 8% breathing margin.
+    adaptive_fg = Image.new("RGBA", (1080, 1080), (0, 0, 0, 0))
+    fg_w = int(1080 * 0.56)
+    fg_h = int(ribbon.height * (fg_w / ribbon.width))
+    fg_ribbon = ribbon.resize((fg_w, fg_h), Image.Resampling.LANCZOS)
+    adaptive_fg.paste(fg_ribbon, ((1080 - fg_w) // 2, (1080 - fg_h) // 2), fg_ribbon)
+
+    # Keep branding/carlcut/ derived masters updated too
+    rounded_512.save(BRAND_DIR / "icon_rounded_512.png", "PNG")
+    ico_sizes = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
+    rounded_1024.save(BRAND_DIR / "carlcut.ico", format="ICO", sizes=ico_sizes)
 
     # 1. Master 512px PNG & desktop icons (16..512px) + Windows .ico
-    shutil.copyfile(rounded_src, ROOT / "assets" / "concat_logo_512.png")
+    rounded_512.save(ROOT / "assets" / "concat_logo_512.png", "PNG")
     icons_dir = ROOT / "assets" / "icons"
     icons_dir.mkdir(parents=True, exist_ok=True)
     for size in (16, 32, 64, 128, 256, 512):
         dest = icons_dir / f"concat_logo_{size}.png"
-        rounded.resize((size, size), Image.Resampling.LANCZOS).save(dest, "PNG")
-    shutil.copyfile(ico_src, icons_dir / "concat.ico")
+        rounded_1024.resize((size, size), Image.Resampling.LANCZOS).save(dest, "PNG")
+    shutil.copyfile(BRAND_DIR / "carlcut.ico", icons_dir / "concat.ico")
 
     # 2. Windows Store tile icons (preserve exact upstream dimensions)
     store_dir = ROOT / "assets" / "windows" / "store"
@@ -90,24 +146,56 @@ def apply_icons() -> None:
         for png in sorted(store_dir.glob("*.png")):
             with Image.open(png) as existing:
                 w, h = existing.size
-            source = rounded if "altform-unplated" in png.name else square
+            source = rounded_1024 if "altform-unplated" in png.name else full_square
             source.resize((w, h), Image.Resampling.LANCZOS).save(png, "PNG")
 
-    # 3. Android launcher mipmaps
-    android_mipmaps = {
+    # 3. Android Adaptive Icon (API 26+) + full-bleed legacy launcher mipmaps
+    res_dir = ROOT / "android-native" / "app" / "src" / "main" / "res"
+    android_legacy = {
         "mipmap-mdpi": 48,
         "mipmap-hdpi": 72,
         "mipmap-xhdpi": 96,
         "mipmap-xxhdpi": 144,
         "mipmap-xxxhdpi": 192,
     }
-    res_dir = ROOT / "android-native" / "app" / "src" / "main" / "res"
-    for folder, size in android_mipmaps.items():
+    android_foreground = {
+        "mipmap-mdpi": 108,
+        "mipmap-hdpi": 162,
+        "mipmap-xhdpi": 216,
+        "mipmap-xxhdpi": 324,
+        "mipmap-xxxhdpi": 432,
+    }
+    for folder, size in android_legacy.items():
         dest = res_dir / folder / "ic_launcher.png"
         if dest.parent.exists():
-            rounded.resize((size, size), Image.Resampling.LANCZOS).save(dest, "PNG")
+            full_square.resize((size, size), Image.Resampling.LANCZOS).save(dest, "PNG")
+    for folder, size in android_foreground.items():
+        dest = res_dir / folder / "ic_launcher_foreground.png"
+        if dest.parent.exists():
+            adaptive_fg.resize((size, size), Image.Resampling.LANCZOS).save(dest, "PNG")
 
-    print("updated all desktop, Windows Store, and Android icons from branding/carlcut/")
+    values_dir = res_dir / "values"
+    values_dir.mkdir(parents=True, exist_ok=True)
+    (values_dir / "ic_launcher_background.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        "<resources>\n"
+        f'    <color name="ic_launcher_background">{bg_hex}</color>\n'
+        "</resources>\n",
+        encoding="utf-8",
+    )
+
+    anydpi_dir = res_dir / "mipmap-anydpi-v26"
+    anydpi_dir.mkdir(parents=True, exist_ok=True)
+    (anydpi_dir / "ic_launcher.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+        '    <background android:drawable="@color/ic_launcher_background" />\n'
+        '    <foreground android:drawable="@mipmap/ic_launcher_foreground" />\n'
+        "</adaptive-icon>\n",
+        encoding="utf-8",
+    )
+
+    print("updated all desktop, Windows Store, and Android adaptive icons from branding/carlcut/")
 
 
 def apply_en_locale() -> None:
